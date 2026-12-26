@@ -120,21 +120,23 @@ def assign_ids(criteria: list[DraftCriterion]) -> Rubric:
 def parse_draft(raw: str) -> GeneratedScenario:
     try:
         draft = DraftScenario.model_validate_json(raw)
+
+        if len(draft.criteria) != 8:
+            raise ScenarioError(
+                f"Expected exactly 8 criteria, got {len(draft.criteria)}"
+            )
+
         rubric = assign_ids(draft.criteria)
+
     except ValidationError as exc:
         raise ScenarioError(f"invalid scenario: {exc}") from exc
+
     return GeneratedScenario(
         scenario=draft.scenario.strip(),
         question=draft.question.strip(),
         rubric=rubric,
     )
 
-if len(draft.criteria) != 8:
-    raise ScenarioError(
-        "Scenario must contain exactly eight criteria."
-    )
-
-rubric = assign_ids(draft.criteria)
 
 def generate_scenario(
     topic_name: str,
