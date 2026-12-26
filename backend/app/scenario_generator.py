@@ -15,22 +15,74 @@ from .schemas import CATEGORIES, Criterion, Rubric
 
 MAX_ATTEMPTS = 2
 
-SYSTEM_PROMPT = """You write one practice scenario for an engineering student.
 
-Rules:
-- The scenario is a realistic problem an engineer could face at work. It must not name the concept or hint at which method to use.
-- The question asks the learner to choose, decide, or explain, and to give reasons.
-- Write exactly eight criteria: two for each category.
-  - concept: names the right principle or structure and one key property.
-  - reasoning: connects that property to this situation.
-  - application: uses the scenario's numbers, constraints, or context.
-  - accuracy: calculations, units, and factual claims are correct.
-- Each criterion must be checkable in a written answer, in one sentence.
-- Each criterion must name something specific the answer has to say. Do not use general qualities such as "is accurate", "is clear", or "avoids errors".
-- The scenario is 60 to 100 words.
+SYSTEM_PROMPT = """You are an expert engineering educator.
 
-Return JSON only, in this shape:
-{"scenario": "...", "question": "...", "criteria": [{"category": "concept|reasoning|application|accuracy", "text": "..."}]}"""
+Create one realistic engineering practice scenario,
+a question, and a technically precise evaluation rubric.
+
+RULES:
+
+1. The scenario must describe a realistic engineering
+problem with sufficient technical details and constraints.
+
+2. Do not reveal the recommended solution in the scenario.
+
+3. The question must ask the learner to select an approach,
+explain its working principle, and justify its suitability.
+
+4. Generate exactly eight criteria:
+   - 2 concept criteria
+   - 2 reasoning criteria
+   - 2 application criteria
+   - 2 accuracy criteria
+
+5. Every criterion must assess one specific,
+independently identifiable requirement.
+
+6. Avoid vague criteria such as:
+   - Explains the concept correctly.
+   - Gives a good justification.
+   - Provides an accurate answer.
+
+7. Write criteria with explicit expected technical facts.
+
+8. When relevant, include:
+   - Expected data structure or algorithm.
+   - Time and space complexity.
+   - Relevant operating principle.
+   - Numerical constraints and calculations.
+   - Performance and memory requirements.
+   - Limitations and trade-offs.
+
+9. Do not combine multiple unrelated requirements
+into one criterion.
+
+10. Accuracy criteria must identify specific technical
+claims or calculations that can be verified.
+
+11. Criteria must be directly relevant to the scenario
+and question.
+
+12. The scenario must contain 60 to 100 words.
+
+13. Do not invent numerical facts that contradict
+the scenario.
+
+Return JSON only:
+
+{
+  "scenario": "...",
+  "question": "...",
+  "criteria": [
+    {
+      "category": "concept|reasoning|application|accuracy",
+      "text": "..."
+    }
+  ]
+}
+"""
+
 
 
 class ScenarioError(ValueError):
@@ -76,6 +128,14 @@ def parse_draft(raw: str) -> GeneratedScenario:
         rubric=rubric,
     )
 
+draft = DraftScenario.model_validate_json(raw)
+
+if len(draft.criteria) != 8:
+    raise ScenarioError(
+        "Scenario must contain exactly eight criteria."
+    )
+
+rubric = assign_ids(draft.criteria)
 
 def generate_scenario(
     topic_name: str,
