@@ -128,8 +128,6 @@ def parse_draft(raw: str) -> GeneratedScenario:
         rubric=rubric,
     )
 
-draft = DraftScenario.model_validate_json(raw)
-
 if len(draft.criteria) != 8:
     raise ScenarioError(
         "Scenario must contain exactly eight criteria."
