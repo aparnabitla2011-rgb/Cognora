@@ -87,7 +87,7 @@ Return JSON only:
 
 
 class ScenarioError(ValueError):
-    """The scenario can't be used. Retry once, then report the failure."""
+    """The scenario can't be used. Retry once, then report the failure ."""
 
 
 class DraftCriterion(BaseModel):
