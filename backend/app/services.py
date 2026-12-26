@@ -122,30 +122,63 @@ def create_assessment(db: DBSession, session_id: str, call_model: ModelCall) -> 
     return [save_scenario(db, session.id, "assessment", first), save_scenario(db, session.id, "assessment", second)]
 
 
-def _evaluate(db: DBSession, scenario: Scenario, answer: str, call_model: ModelCall) -> list[CheckedMark]:
+
+def _evaluate(
+    db: DBSession,
+    scenario: Scenario,
+    answer: str,
+    call_model: ModelCall,
+) -> list[CheckedMark]:
     marks = evaluate_answer(
-        Rubric.model_validate(scenario.rubric), scenario.text, scenario.question, answer, call_model
+        Rubric.model_validate(scenario.rubric),
+        scenario.text,
+        scenario.question,
+        answer,
+        call_model,
     )
+
     category_scores = score_scenario(marks)
     total = sum(category_scores.values())
-    weakest = min(CATEGORIES, key=lambda c: (category_scores[c], CATEGORIES.index(c)))
-    submission = Submission(id=str(uuid.uuid4()), scenario_id=scenario.id, answer=answer)
+    weakest = min(
+        CATEGORIES,
+        key=lambda c: (category_scores[c], CATEGORIES.index(c)),
+    )
+
+    submission = Submission(
+        id=str(uuid.uuid4()),
+        scenario_id=scenario.id,
+        answer=answer,
+    )
+
     db.add(submission)
-    db.add(Evaluation(
+
+    # Ensure the submission is inserted before creating its evaluation.
+    db.flush()
+
+    evaluation = Evaluation(
         id=str(uuid.uuid4()),
         submission_id=submission.id,
         marks=[
-            {"id": m.criterion_id, "category": m.category, "status": m.status,
-             "quote": m.quote, "flags": list(m.flags)}
+            {
+                "id": m.criterion_id,
+                "category": m.category,
+                "status": m.status,
+                "quote": m.quote,
+                "flags": list(m.flags),
+            }
             for m in marks
         ],
         category_scores=category_scores,
         total=total,
         weakest=weakest,
         provisional=any(m.status == "unclear" for m in marks),
-    ))
+    )
+
+    db.add(evaluation)
     db.commit()
+
     return marks
+
 
 
 def _feedback(weakest: str, evidence: list[dict], call_model: ModelCall) -> str:
