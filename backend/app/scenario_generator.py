@@ -9,7 +9,6 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
-from backend.tests.test_scenario_generator import draft
 
 from .evaluator import ModelCall
 from .models import Scenario
