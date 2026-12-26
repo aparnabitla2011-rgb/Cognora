@@ -24,18 +24,46 @@ LESSON = {
 
 
 def fake_model(system, user):
-    if "You write one practice scenario" in system:
-        criteria = [{"category": c, "text": f"{c} check {i} is met"} for c in CATEGORIES for i in (1, 2)]
+    if "Create one realistic engineering practice scenario" in system:
+        criteria = [
+            {"category": c, "text": f"{c} check {i} is met"}
+            for c in CATEGORIES
+            for i in (1, 2)
+        ]
         return json.dumps({
             "scenario": "A food delivery app stores fifty thousand restaurants and users search them by ID every second.",
             "question": "Which structure would you choose, and why?",
             "criteria": criteria,
         })
+
     if "You write three short lessons" in system:
-        return json.dumps({"lessons": [dict(LESSON, title=f"Lesson {i}") for i in (1, 2, 3)]})
-    if "You classify" in system:
+        return json.dumps({
+            "lessons": [
+                dict(LESSON, title=f"Lesson {i}")
+                for i in (1, 2, 3)
+            ]
+        })
+
+    if "You are a strict but fair technical answer evaluator" in system:
         ids = re.findall(r"- id: (\S+) \|", user)
-        return json.dumps({"marks": [{"id": i, "status": "absent", "quote": None} for i in ids]})
+
+        return json.dumps({
+            "marks": [
+                {
+                    "id": criterion_id,
+                    "status": "absent",
+                    "quote": None,
+                    "explanation": "The answer does not demonstrate this criterion.",
+                    "demonstrated": "",
+                    "missing": "The required technical information is missing.",
+                    "error_type": "incomplete",
+                    "suggestion": "Address this criterion with a specific technical explanation.",
+                    "improved_example": "Provide the relevant technical principle and explain why it applies.",
+                }
+                for criterion_id in ids
+            ]
+        })
+
     return "Your weakest area is concept. Reread the scenario and state one clear reason."
 
 
@@ -62,10 +90,25 @@ def client():
 
 def test_full_flow_runs_end_to_end(client):
     assert len(client.get("/topics").json()) == 4
-    start = client.post("/sessions", json={"topic_id": "algorithms"}).json()
+
+    response = client.post("/sessions", json={"topic_id": "algorithms"})
+
+    print("START STATUS:", response.status_code)
+    print("START RESPONSE:", response.text)
+
+    start = response.json()
     sid = start["session_id"]
-    challenge = client.post(f"/sessions/{sid}/challenge",
-                            json={"scenario_id": start["scenario_id"], "answer": "I would use a list."})
+    challenge = client.post(
+    f"/sessions/{sid}/challenge",
+    json={
+        "scenario_id": start["scenario_id"],
+        "answer": "I would use a list.",
+    },
+)
+
+    print("CHALLENGE STATUS:", challenge.status_code)
+    print("CHALLENGE RESPONSE:", challenge.text)
+
     assert challenge.status_code == 200
 
     scenarios = client.post(f"/sessions/{sid}/assessment").json()["scenarios"]
@@ -144,15 +187,39 @@ def test_transfer_submit_rejects_unknown_scenario(client):
 
 def test_feedback_uses_the_models_json_reply(client):
     def model(system, user):
+    # Let the evaluator receive its normal mock response first.
+        if "You are a strict but fair technical answer evaluator" in system:
+            return fake_model(system, user)
+
+    # Intercept only the feedback-generation request.
         if "Return JSON only" in system and "feedback" in system:
-            return json.dumps({"feedback": "Your weakest area is concept. Name the structure first."})
+            return json.dumps({
+            "feedback": "Your weakest area is concept. Name the structure first."
+        })
+
         return fake_model(system, user)
 
     app.dependency_overrides[get_model_call] = lambda: model
-    sid = client.post("/sessions", json={"topic_id": "algorithms"}).json()["session_id"]
-    scenarios = client.post(f"/sessions/{sid}/assessment").json()["scenarios"]
-    result = client.post(f"/sessions/{sid}/assessment/submit",
-                         json={"answers": {s["id"]: ANSWER for s in scenarios}}).json()
+
+    sid = client.post(
+        "/sessions",
+        json={"topic_id": "algorithms"}
+    ).json()["session_id"]
+
+    scenarios = client.post(
+        f"/sessions/{sid}/assessment"
+    ).json()["scenarios"]
+
+    response = client.post(
+        f"/sessions/{sid}/assessment/submit",
+        json={"answers": {s["id"]: ANSWER for s in scenarios}}
+    )
+
+    print("FEEDBACK TEST STATUS:", response.status_code)
+    print("FEEDBACK TEST RESPONSE:", response.text)
+
+    result = response.json()
+
     assert result["feedback"] == "Your weakest area is concept. Name the structure first."
 
 def test_reloading_the_transfer_page_keeps_the_same_situation(client):

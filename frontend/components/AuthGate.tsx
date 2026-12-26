@@ -4,7 +4,7 @@ import { Suspense, useEffect, useSyncExternalStore, type ReactNode } from "react
 import { usePathname, useRouter } from "next/navigation";
 import { hasAccess, subscribeToAuth } from "@/lib/auth";
 
-const PUBLIC_PATHS = ["/login"];
+const PUBLIC_PATHS = ["/", "/login"];
 
 function AuthGateContent({ children }: { children: ReactNode }) {
   const pathname = usePathname();

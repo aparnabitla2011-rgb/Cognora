@@ -1,15 +1,16 @@
 
 """Validates evidence returned by the AI evaluator.
 
-The model classifies criteria. This module verifies that quoted evidence
-actually exists in the learner's answer. Scoring remains separate.
+The model classifies criteria and provides explanations.
+This module verifies quoted evidence locally.
+Scoring remains separate and deterministic.
 """
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from .schemas import EvaluatorOutput, Rubric, Status
+from .schemas import EvaluatorOutput, Rubric, Status, ErrorType
 
 
 _QUOTE_MAP = {
@@ -18,6 +19,8 @@ _QUOTE_MAP = {
     "\u201c": '"',
     "\u201d": '"',
 }
+
+MAX_SHARED_PRESENT_EVIDENCE = 2
 
 
 class EvaluationError(ValueError):
@@ -32,6 +35,13 @@ class CheckedMark:
     quote: str | None
     flags: tuple[str, ...] = ()
 
+    explanation: str = ""
+    demonstrated: str = ""
+    missing: str = ""
+    error_type: ErrorType = "none"
+    suggestion: str = ""
+    improved_example: str = ""
+
 
 def normalize(text: str) -> str:
     """Normalize Unicode, quotation marks, case and whitespace."""
@@ -44,8 +54,9 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+
 def quote_supported(quote: str | None, answer: str) -> bool:
-    """Accept only non-empty evidence that actually occurs in the answer."""
+    """Accept only evidence containing at least three words."""
 
     if not quote or not quote.strip():
         return False
@@ -56,7 +67,58 @@ def quote_supported(quote: str | None, answer: str) -> bool:
     if not normalized_quote:
         return False
 
+    # Reject quotes containing fewer than three words.
+    if len(normalized_quote.split()) < 3:
+        return False
+
     return normalized_quote in normalized_answer
+
+
+
+def _limit_shared_evidence(
+    marks: list[CheckedMark],
+) -> list[CheckedMark]:
+    """Limit one identical evidence quote to two fully supported criteria.
+
+    Additional present marks using the same quote are downgraded to partial.
+    The original order of marks is preserved.
+    """
+
+    shared_counts: dict[str, int] = {}
+    limited = []
+
+    for mark in marks:
+        if mark.status != "present" or not mark.quote:
+            limited.append(mark)
+            continue
+
+        evidence_key = normalize(mark.quote)
+
+        if not evidence_key:
+            limited.append(mark)
+            continue
+
+        count = shared_counts.get(evidence_key, 0)
+
+        if count < MAX_SHARED_PRESENT_EVIDENCE:
+            shared_counts[evidence_key] = count + 1
+            limited.append(mark)
+        else:
+            flags = tuple(
+                dict.fromkeys(
+                    (*mark.flags, "shared_evidence_limited")
+                )
+            )
+
+            limited.append(
+                replace(
+                    mark,
+                    status="partial",
+                    flags=flags,
+                )
+            )
+
+    return limited
 
 
 def check_marks(
@@ -91,12 +153,29 @@ def check_marks(
         status: Status = mark.status
         flags: tuple[str, ...] = ()
 
+        explanation = mark.explanation
+        demonstrated = mark.demonstrated
+        missing_detail = mark.missing
+        error_type = mark.error_type
+        suggestion = mark.suggestion
+        improved_example = mark.improved_example
+
         # Evidence must genuinely appear in the learner's answer.
         if status in ("present", "partial"):
-
             if not quote_supported(mark.quote, answer):
                 status = "absent"
                 flags = ("evidence_not_found",)
+
+                explanation = (
+                    "The evaluator could not verify a supporting sentence "
+                    "in your answer, so this criterion was not credited."
+                )
+                demonstrated = ""
+                missing_detail = (
+                    "A clear, verifiable explanation addressing this "
+                    "criterion is needed."
+                )
+                error_type = "incomplete"
 
         quote = (
             mark.quote
@@ -104,14 +183,24 @@ def check_marks(
             else None
         )
 
+        # An absent or unclear criterion cannot claim verified evidence.
+        if status in ("absent", "unclear"):
+            quote = None
+
         checked.append(
             CheckedMark(
-                criterion_id=mark.id,
+                criterion_id=criterion.id,
                 category=criterion.category,
                 status=status,
                 quote=quote,
                 flags=flags,
+                explanation=explanation,
+                demonstrated=demonstrated,
+                missing=missing_detail,
+                error_type=error_type,
+                suggestion=suggestion,
+                improved_example=improved_example,
             )
         )
 
-    return checked
+    return _limit_shared_evidence(checked)

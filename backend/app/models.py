@@ -40,14 +40,16 @@ class Topic(Base):
     description: Mapped[str] = mapped_column(Text, default="")
 
 
+
 class LearningSession(Base):
     __tablename__ = "learning_sessions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     topic_id: Mapped[str] = mapped_column(ForeignKey("topics.id"))
+    subtopic: Mapped[str | None] = mapped_column(String(120), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="started")
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    # "user:<id>" for a signed-in learner, "guest:<id>" for a guest. Only the owner can use the session.
+    # "user:<id>" for a signed-in learner, "guest:<id>" for a guest.
     owner: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
 
 

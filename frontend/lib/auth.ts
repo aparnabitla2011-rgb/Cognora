@@ -25,6 +25,7 @@ export function hasAccess(): boolean {
 export function saveSignIn(token: string, user: AuthUser): void {
   window.localStorage.setItem(TOKEN_KEY, token);
   window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+  notifyAuthChange();
 }
 
 function newGuestId(): string {
@@ -33,11 +34,18 @@ function newGuestId(): string {
 }
 
 export function startGuestMode(): void {
-  if (getGuestId() === null) window.localStorage.setItem(GUEST_KEY, newGuestId());
+  if (getGuestId() === null) {
+    window.localStorage.setItem(GUEST_KEY, newGuestId());
+    notifyAuthChange();
+  }
 }
 
 export function clearAuth(): void {
-  [TOKEN_KEY, USER_KEY, GUEST_KEY].forEach((key) => window.localStorage.removeItem(key));
+  [TOKEN_KEY, USER_KEY, GUEST_KEY].forEach((key) =>
+    window.localStorage.removeItem(key)
+  );
+
+  notifyAuthChange();
 }
 
 export function authHeaders(): Record<string, string> {
@@ -52,7 +60,18 @@ export function getUserName(): string | null {
   return user ? user.name : null;
 }
 
+const AUTH_EVENT = "cc-auth-change";
+
+function notifyAuthChange(): void {
+  window.dispatchEvent(new Event(AUTH_EVENT));
+}
+
 export function subscribeToAuth(callback: () => void): () => void {
   window.addEventListener("storage", callback);
-  return () => window.removeEventListener("storage", callback);
+  window.addEventListener(AUTH_EVENT, callback);
+
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(AUTH_EVENT, callback);
+  };
 }

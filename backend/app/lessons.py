@@ -42,15 +42,45 @@ def parse_lessons(raw: str) -> list[Subtopic]:
         raise LessonError(f"invalid lessons: {exc}") from exc
 
 
-def generate_lessons(topic_name: str, scenario_text: str, call_model: ModelCall) -> list[Subtopic]:
-    base_prompt = f"Topic: {topic_name}\nOpening scenario the learner just tried:\n{scenario_text or 'none'}"
+
+def generate_lessons(
+    topic_name: str,
+    scenario_text: str,
+    call_model: ModelCall,
+    subtopic_name: str | None = None,
+) -> list[Subtopic]:
+    focus = (
+        f"\nRequired subtopic: {subtopic_name}."
+        "\nAll three learning modules must teach this subtopic specifically."
+        "\nDo not switch to other subtopics within the subject."
+        if subtopic_name
+        else ""
+    )
+
+    base_prompt = (
+        f"Topic: {topic_name}{focus}\n"
+        f"Opening scenario the learner just tried:\n"
+        f"{scenario_text or 'none'}"
+    )
+
     error: LessonError | None = None
+
     for _ in range(MAX_ATTEMPTS):
         prompt = base_prompt
+
         if error is not None:
-            prompt += f"\n\nYour previous reply was rejected: {error}. Return corrected JSON only."
+            prompt += (
+                f"\n\nYour previous reply was rejected: {error}. "
+                "Return corrected JSON only."
+            )
+
         try:
-            return parse_lessons(call_model(LESSON_SYSTEM_PROMPT, prompt))
+            return parse_lessons(
+                call_model(LESSON_SYSTEM_PROMPT, prompt)
+            )
         except LessonError as exc:
             error = exc
-    raise LessonError(f"lesson generation failed after {MAX_ATTEMPTS} attempts: {error}")
+
+    raise LessonError(
+        f"lesson generation failed after {MAX_ATTEMPTS} attempts: {error}"
+    )

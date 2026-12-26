@@ -138,6 +138,7 @@ def bearer_token(authorization: str | None) -> str | None:
 
 class StartIn(BaseModel):
     topic_id: str
+    subtopic: str | None = None
 
 
 class MixedPracticeStartIn(BaseModel):
@@ -241,14 +242,48 @@ def start_mixed_practice(body: MixedPracticeStartIn, owner: str = Depends(auth.c
             "subtopics": selected, "scenario_count": len(selected)}
 
 
+
 @app.post("/sessions")
-def start(body: StartIn, owner: str = Depends(auth.current_owner),
-          db: DBSession = Depends(get_db), call_model: ModelCall = Depends(get_model_call)):
-    session, scenario = run(lambda: services.start_session(db, body.topic_id, call_model))
+def start(
+    body: StartIn,
+    owner: str = Depends(auth.current_owner),
+    db: DBSession = Depends(get_db),
+    call_model: ModelCall = Depends(get_model_call),
+):
+    topic = db.get(Topic, body.topic_id)
+
+    if topic is None:
+        raise HTTPException(status_code=404, detail="topic not found")
+
+    if body.subtopic is not None:
+        allowed = SUBTOPIC_CATALOGUE.get(topic.id, [])
+
+        if body.subtopic not in allowed:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid subtopic for this subject.",
+            )
+
+    session, scenario = run(
+        lambda: services.start_session(
+            db,
+            body.topic_id,
+            call_model,
+            subtopic_name=body.subtopic,
+        )
+    )
+
     session.owner = owner
     db.commit()
-    return {"session_id": session.id, "scenario_id": scenario.id,
-            "scenario": scenario.text, "question": scenario.question}
+
+    return {
+        "session_id": session.id,
+        "scenario_id": scenario.id,
+        "scenario": scenario.text,
+        "question": scenario.question,
+        "subtopic": session.subtopic,
+    }
+
 
 
 @app.get("/history")
@@ -323,23 +358,49 @@ def assessment(
     }
 
 
+
 @app.post("/sessions/{session_id}/assessment/submit")
-def submit_assessment(session_id: str, body: AssessmentIn, _owned: LearningSession = Depends(verified_session),
-                      db: DBSession = Depends(get_db), call_model: ModelCall = Depends(get_model_call)):
-    result, feedback, evidence, subtopic_scores = run(
-        lambda: services.submit_assessment(db, session_id, body.answers, call_model)
+def submit_assessment(
+    session_id: str,
+    body: AssessmentIn,
+    _owned: LearningSession = Depends(verified_session),
+    db: DBSession = Depends(get_db),
+    call_model: ModelCall = Depends(get_model_call),
+):
+    result, feedback, evidence, subtopic_scores, criterion_breakdown = run(
+        lambda: services.submit_assessment(
+            db,
+            session_id,
+            body.answers,
+            call_model,
+        )
     )
-    return {**asdict(result), "provisional": result.provisional,
-            "feedback": feedback, "evidence": evidence, "subtopic_scores": subtopic_scores}
+
+    return {
+        **asdict(result),
+        "provisional": result.provisional,
+        "feedback": feedback,
+        "evidence": evidence,
+        "subtopic_scores": subtopic_scores,
+        "criterion_breakdown": criterion_breakdown,
+    }
+
+
 
 
 @app.get("/sessions/{session_id}/results")
-def results(session_id: str, _owned: LearningSession = Depends(verified_session),
-            db: DBSession = Depends(get_db)):
+def results(
+    session_id: str,
+    _owned: LearningSession = Depends(verified_session),
+    db: DBSession = Depends(get_db),
+):
     payload = run(lambda: services.session_results(db, session_id))
+
     payload["baseline"] = checks.baseline_summary(db, session_id)
     payload["transfer"] = checks.transfer_summary(db, session_id)
+
     return payload
+
 
 
 @app.post("/sessions/{session_id}/retest")

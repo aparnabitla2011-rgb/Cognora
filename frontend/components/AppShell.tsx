@@ -4,14 +4,14 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { clearAuth, getUser, getGuestId, getToken } from "@/lib/auth";
+import { clearAuth, getUser, getToken } from "@/lib/auth";
 
 
 const navGroups = [
   {
     label: "LEARNING",
     items: [
-      ["Dashboard", "/", "⌂"],
+      ["Dashboard", "/dashboard", "⌂"],
       ["Explore Subjects", "/#subjects", "◈"],
       ["My Learning", "/my-learning", "▣"],
       ["Assessments", "/assessments", "▤"],
@@ -54,21 +54,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (stored === "girl" || stored === "boy" || stored === "neutral") setAvatar(stored);
   }, []);
 
-  function signOut() {
-    const token = getToken();
-    if (token) api.logout().catch(() => undefined);
-    clearAuth();
-    router.replace("/login");
+  async function signOut() {
+  const token = getToken();
+
+  clearAuth();
+
+  if (token) {
+    api.logout().catch(() => undefined);
   }
+
+  window.location.replace("/");
+}
 
   function isActive(href: string) {
-    if (href === "/") return pathname === "/";
-    if (href === "/#subjects") return pathname.startsWith("/subjects");
-    return pathname === href || pathname.startsWith(`${href}/`);
-  }
+  if (href === "/#subjects") return pathname.startsWith("/subjects");
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
 
-  if (pathname === "/login") return <>{children}</>;
-  if (!getToken() && !getGuestId() && typeof window !== "undefined") return <>{children}</>;
+  if (pathname === "/" || pathname === "/login") return <>{children}</>;
 
   return <div className="cc-app-shell">
     <aside className={`cc-sidebar ${mobileNav ? "open" : ""}`}>

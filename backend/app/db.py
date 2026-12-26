@@ -5,6 +5,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from .models import Base, Topic
+from sqlalchemy import create_engine, text
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL",
@@ -48,6 +49,30 @@ STARTER_TOPICS = [
 
 def init_db() -> None:
     Base.metadata.create_all(engine)
+
+    # Add the column to databases created before subtopic support.
+    with engine.begin() as connection:
+        columns = {
+            row[1]
+            for row in connection.exec_driver_sql(
+                "PRAGMA table_info(learning_sessions)"
+            ).fetchall()
+        } if DATABASE_URL.startswith("sqlite") else {
+            row[0]
+            for row in connection.execute(
+                text("""
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_name = 'learning_sessions'
+                """)
+            ).fetchall()
+        }
+
+        if "subtopic" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE learning_sessions ADD COLUMN subtopic VARCHAR(120)"
+            )
+
     with SessionLocal() as db:
         seed_topics(db)
 

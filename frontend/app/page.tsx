@@ -1,70 +1,425 @@
-"use client";
-
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { api, type HistoryPayload, type Topic } from "@/lib/api";
-import { getUser } from "@/lib/auth";
 
-const art: Record<string, { icon: string; tone: string; sub: string }> = {
-  "data-structures": { icon: "⌘", tone: "blue", sub: "Arrays, linked lists, trees..." },
-  algorithms: { icon: "⌁", tone: "lilac", sub: "Searching, sorting, recursion..." },
-  dbms: { icon: "▤", tone: "mint", sub: "SQL, normalization, transactions..." },
-  "computer-networks": { icon: "◎", tone: "peach", sub: "OSI, TCP/IP, routing..." },
-};
+const topics = [
+  {
+    icon: "⌘",
+    tone: "blue",
+    title: "Data Structures",
+    description: "Understand how data is organized and stored.",
+  },
+  {
+    icon: "⌁",
+    tone: "lilac",
+    title: "Algorithms",
+    description: "Explore problem-solving techniques and logic.",
+  },
+  {
+    icon: "▤",
+    tone: "mint",
+    title: "Database Management",
+    description: "Learn SQL, normalization, and database concepts.",
+  },
+  {
+    icon: "◎",
+    tone: "peach",
+    title: "Computer Networks",
+    description: "Explore networking, protocols, and communication.",
+  },
+];
 
-export default function Dashboard() {
-  const router = useRouter();
-  const [topics, setTopics] = useState<Topic[]>([]);
-  const [history, setHistory] = useState<HistoryPayload | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [pending, setPending] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [avatar, setAvatar] = useState<"girl" | "boy" | "neutral">("neutral");
-  const [name, setName] = useState("Learner");
+const steps = [
+  {
+    number: "01",
+    title: "Choose a concept",
+    description:
+      "Select a subject and focus on the specific subtopic you want to understand.",
+  },
+  {
+    number: "02",
+    title: "Try a real-world challenge",
+    description:
+      "Apply your knowledge to a practical scenario instead of just memorizing definitions.",
+  },
+  {
+    number: "03",
+    title: "Learn through focused modules",
+    description:
+      "Explore explanations, examples, and guided learning activities.",
+  },
+  {
+    number: "04",
+    title: "Assess and improve",
+    description:
+      "Understand your strengths, identify learning gaps, and practise again.",
+  },
+];
 
-  useEffect(() => {
-    setName(getUser()?.name?.split(" ")[0] || "Learner");
-    const savedAvatar = localStorage.getItem("cc-avatar-style");
-    if (savedAvatar === "girl" || savedAvatar === "boy" || savedAvatar === "neutral") setAvatar(savedAvatar);
-    Promise.all([api.topics(), api.history().catch(() => null)]).then(([t, h]) => { setTopics(t); setHistory(h); }).catch((e) => setError(e instanceof Error ? e.message : "Could not load your dashboard.")).finally(() => setLoading(false));
-  }, []);
+const features = [
+  {
+    icon: "✦",
+    title: "Practical challenges",
+    description:
+      "Connect classroom concepts with situations you may encounter in real applications.",
+  },
+  {
+    icon: "◎",
+    title: "Focused learning",
+    description:
+      "Study individual subtopics through structured learning modules.",
+  },
+  {
+    icon: "↗",
+    title: "Meaningful feedback",
+    description:
+      "Understand what you know, where you need improvement, and why.",
+  },
+  {
+    icon: "↻",
+    title: "Retest and improve",
+    description:
+      "Revisit your learning gaps and practise until your understanding improves.",
+  },
+];
 
-  async function start(topic: Topic) {
-    setPending(topic.id); setError("");
-    try {
-      const started = await api.startSession(topic.id);
-      const data = { ...started, topic_id: topic.id, topic_name: topic.name };
-      sessionStorage.setItem(`cc-session-${started.session_id}`, JSON.stringify(data));
-      localStorage.setItem(`cc-session-${started.session_id}`, JSON.stringify(data));
-      router.push(`/learn/${started.session_id}`);
-    } catch (e) { setError(e instanceof Error ? e.message : "Could not start a challenge."); setPending(null); }
-  }
+export default function HomePage() {
+  return (
+    <main>
+      <header className="site-header">
+        <div className="header-inner">
+          <Link href="/" className="brand">
+            <span className="brand-mark">C</span>
+            <span>Cognora</span>
+          </Link>
 
-  const completed = history?.stats.completed_sessions ?? 0;
-  const average = history?.stats.average_score ?? 0;
-  const recent = history?.sessions?.slice(0, 3) ?? [];
-  const continueItem = history?.sessions?.find((s) => s.status === "in_progress") ?? history?.sessions?.[0];
+          <nav className="main-nav">
+            <a href="#why-cognora" className="nav-link">
+              Why Cognora
+            </a>
+            <a href="#how-it-works" className="nav-link">
+              How it works
+            </a>
+            <a href="#features" className="nav-link">
+              Features
+            </a>
+            <Link href="/login" className="nav-cta">
+              Get started
+            </Link>
+          </nav>
+        </div>
+      </header>
 
-  return <div className="cc-dashboard">
-    <section className="cc-welcome-row"><div><p className="cc-eyebrow">YOUR LEARNING SPACE</p><h1>Hello, {name}! <span>👋</span></h1><p>Ready to explore new concepts and put your knowledge to work?</p></div><div className="cc-welcome-art"><div className="cc-art-spark">✦</div><div className="cc-art-bulb">💡</div><div className="cc-student-illustration">{avatar === "girl" ? "👩🏻‍💻" : avatar === "boy" ? "👨🏻‍💻" : "🧑🏻‍💻"}</div><div className="cc-art-book">📖</div><span>Dream big.<br/>Learn more.</span></div></section>
+      <div className="page-wrap">
+        {/* HERO SECTION */}
+        <section className="hero">
+          <div className="hero-copy">
+            <div className="eyebrow">
+              <span className="eyebrow-dot" />
+              LEARNING THAT GOES BEYOND THE CLASSROOM
+            </div>
 
-    <section className="cc-stat-row"><div className="cc-stat-card yellow"><span className="cc-stat-icon">✦</span><div><strong>{completed * 120} XP</strong><small>Learning points</small></div><span className="cc-stat-foot">↗</span></div><div className="cc-stat-card peach"><span className="cc-stat-icon">🔥</span><div><strong>{completed ? `${Math.min(completed + 2, 9)} Days` : "Start today"}</strong><small>Learning streak</small></div><span className="cc-stat-foot">↗</span></div><div className="cc-stat-card mint"><span className="cc-stat-icon">🏆</span><div><strong>{completed > 4 ? "Explorer" : "New learner"}</strong><small>Your learning level</small></div><span className="cc-stat-foot">↗</span></div><div className="cc-stat-card lilac"><span className="cc-stat-icon">◉</span><div><strong>{average ? `${Math.round(average)}%` : "—"}</strong><small>Average score</small></div><span className="cc-stat-foot">↗</span></div></section>
+            <h1 className="display-title">
+              Don't just learn it.
+              <br />
+              <span>Understand it.</span>
+            </h1>
 
-    <div className="cc-dashboard-grid"><div className="cc-dashboard-main">
-      <section className="cc-card cc-subjects-card" id="subjects"><div className="cc-section-head"><div><h2>📚 Explore Subjects</h2><p>Choose a subject and discover the concepts inside it.</p></div><Link href="/subjects" className="cc-text-link">View all →</Link></div>
-        {error && <div className="cc-inline-error">{error}</div>}
-        {loading ? <div className="cc-subject-grid">{[1,2,3,4].map(x => <div className="cc-subject-skeleton" key={x}/>)}</div> : <div className="cc-subject-grid">{topics.map((topic) => { const visual = art[topic.id] || { icon: "✳", tone: "mint", sub: topic.description }; return <Link href={`/subjects/${topic.id}`} className={`cc-subject-tile ${visual.tone}`} key={topic.id}><span className="cc-subject-art">{visual.icon}</span><strong>{topic.name}</strong><small>{visual.sub}</small><span className="cc-pill-button">Explore <b>→</b></span></Link>; })}</div>}
-      </section>
+            <p className="body-copy">
+              Move beyond memorizing definitions. Explore concepts, solve
+              practical challenges, and discover how well you truly understand
+              what you learn.
+            </p>
 
-      <div className="cc-feature-row"><section className="cc-card cc-continue-card"><div className="cc-section-head"><h2>▶ Continue Learning</h2><Link href="/my-learning" className="cc-text-link">View history →</Link></div>{continueItem ? <div className="cc-continue-body"><div className="cc-continue-visual">🌳</div><div className="cc-continue-copy"><span className="cc-mini-tag">{continueItem.topic_name}</span><h3>{continueItem.status === "in_progress" ? "Pick up where you left off" : "Keep building your understanding"}</h3><p>{continueItem.status === "in_progress" ? "Continue your current concept journey." : "Start another challenge and apply what you know."}</p><div className="cc-progress-line"><span style={{ width: continueItem.status === "completed" ? "100%" : "45%" }}/></div><Link href={continueItem.status === "in_progress" ? `/learn/${continueItem.session_id}` : `/subjects/${continueItem.topic_id}`} className="cc-primary-button">Continue learning →</Link></div></div> : <div className="cc-continue-empty"><span>🧭</span><div><strong>Your learning journey starts here.</strong><p>Choose a subject to begin your first challenge.</p></div><Link href="#subjects" className="cc-primary-button">Explore subjects →</Link></div>}</section>
-        <section className="cc-card cc-mixed-card"><div className="cc-section-head"><h2>⤨ Mixed Practice</h2><span className="cc-recommended">✦ Recommended</span></div><p>Challenge yourself across concepts instead of practising just one.</p><div className="cc-mixed-tags"><span>Data Structures</span><span>Algorithms</span><span>DBMS</span></div><div className="cc-target-art">🎯</div><Link href="/mixed-practice" className="cc-primary-button">Explore mixed practice →</Link></section></div>
+            <div className="hero-actions">
+              <Link href="/login" className="button-primary">
+                Start learning <span>→</span>
+              </Link>
 
-      <div className="cc-lower-row"><section className="cc-card"><div className="cc-section-head"><h2>⚡ Quick Actions</h2></div><div className="cc-quick-grid"><Link href="/mixed-practice"><span>⤨</span><strong>Mixed Practice</strong><small>Practise across topics</small></Link><Link href="/assessments"><span>✎</span><strong>Take a Challenge</strong><small>Test your understanding</small></Link><Link href="/subjects"><span>✦</span><strong>Learn a Concept</strong><small>Explore a new idea</small></Link><Link href="/my-learning"><span>◷</span><strong>View History</strong><small>Review your attempts</small></Link></div></section></div>
-    </div>
-    <aside className="cc-dashboard-aside"><section className="cc-card cc-progress-card"><div className="cc-section-head"><h2>▥ Your Progress</h2><Link href="/progress" className="cc-text-link">Details →</Link></div><div className="cc-progress-overview"><div className="cc-progress-ring" style={{ "--progress": `${average || 0}%` } as React.CSSProperties}><strong>{average ? `${Math.round(average)}%` : "—"}</strong><small>Average score</small></div><div className="cc-progress-legend"><span><i className="green"/> Completed <b>{completed}</b></span><span><i className="orange"/> Retests <b>{history?.stats.retests_completed ?? 0}</b></span><span><i className="blue"/> In progress <b>{history?.sessions.filter(s => s.status === "in_progress").length ?? 0}</b></span></div></div><div className="cc-progress-note">💡 Every attempt helps you understand a concept more deeply.</div></section>
-      <section className="cc-card cc-activity-card"><div className="cc-section-head"><h2>◷ Recent Activity</h2><Link href="/my-learning" className="cc-text-link">View all →</Link></div>{recent.length ? recent.map((item) => <div className="cc-activity-item" key={item.session_id}><span className="cc-activity-icon">{item.status === "completed" ? "✓" : "▶"}</span><div><strong>{item.topic_name}</strong><small>{item.status === "completed" ? "Challenge completed" : "In progress"}</small></div><b>{item.score ?? "—"}{item.score !== null ? "/100" : ""}</b></div>) : <div className="cc-activity-empty">Your recent learning activity will appear here.</div>}</section>
-      <section className="cc-next-card"><span>✦ YOUR NEXT STEP</span><h3>Small steps. Strong concepts.</h3><p>Choose a topic, complete a challenge, and use the feedback to guide your next attempt.</p><Link href="/subjects" className="cc-next-link">Find your next concept →</Link><div className="cc-next-decoration">🧭</div></section>
-    </aside></div>
-  </div>;
+              <a href="#how-it-works" className="button-secondary">
+                Discover Cognora
+              </a>
+            </div>
+
+            <p className="body-copy">
+              No account? You can also continue as a guest.
+            </p>
+          </div>
+
+          <div className="hero-visual">
+            <div className="hero-blob" />
+
+            <div className="hero-card">
+              <div className="hero-card-top">
+                <span>YOUR LEARNING JOURNEY</span>
+                <span className="live-pill">ACTIVE</span>
+              </div>
+
+              <div className="scenario-art">
+                <div className="art-sun" />
+                <div className="art-hill" />
+                <div className="art-tower" />
+              </div>
+
+              <h3 className="scenario-card-title">
+                Can you apply what you know?
+              </h3>
+
+              <p className="body-copy">
+                Explore a challenge. Think through the problem. Build your
+                understanding.
+              </p>
+
+              <div className="scenario-card-foot">
+                <span>Practical learning</span>
+                <span>✦ Cognora</span>
+              </div>
+            </div>
+
+            <div className="float-note">
+              <span className="note-icon">✦</span>
+              <span>Learn with purpose</span>
+            </div>
+          </div>
+        </section>
+
+        {/* TRUST STRIP */}
+        <section className="trust-strip">
+          <span>Structured learning</span>
+          <span>Practical application</span>
+          <span>Focused feedback</span>
+          <span>Continuous improvement</span>
+        </section>
+
+        {/* WHY COGNORA */}
+        <section className="section-block" id="why-cognora">
+          <div className="section-heading">
+            <div className="eyebrow">
+              <span className="eyebrow-dot" />
+              WHY COGNORA
+            </div>
+
+            <h2 className="section-title">
+              Knowing the answer isn't the same as understanding it.
+            </h2>
+
+            <p className="body-copy">
+              Reading notes and memorizing definitions can help you prepare
+              for exams. But real understanding comes when you can explain a
+              concept, apply it to a new situation, and recognize where your
+              knowledge needs improvement.
+            </p>
+          </div>
+
+          <div className="topic-grid">
+            <article className="topic-card">
+              <div className="topic-icon topic-icon-peach">01</div>
+              <h3 className="topic-name">Move beyond memorization</h3>
+              <p className="topic-description">
+                Go beyond remembering definitions and explore how concepts
+                work in practical situations.
+              </p>
+            </article>
+
+            <article className="topic-card">
+              <div className="topic-icon topic-icon-lilac">02</div>
+              <h3 className="topic-name">Understand your gaps</h3>
+              <p className="topic-description">
+                Get feedback that helps you identify which parts of a concept
+                need more attention.
+              </p>
+            </article>
+
+            <article className="topic-card">
+              <div className="topic-icon topic-icon-green">03</div>
+              <h3 className="topic-name">Improve with practice</h3>
+              <p className="topic-description">
+                Use focused learning and retests to strengthen your
+                understanding over time.
+              </p>
+            </article>
+          </div>
+        </section>
+
+        {/* TOPICS */}
+        <section className="section-block">
+          <div className="section-heading">
+            <div className="eyebrow">
+              <span className="eyebrow-dot" />
+              EXPLORE WHAT YOU CAN LEARN
+            </div>
+
+            <h2 className="section-title">
+              Turn complex concepts into clear understanding.
+            </h2>
+
+            <p className="body-copy">
+              Start with a subject, choose a specific subtopic, and build your
+              knowledge step by step.
+            </p>
+          </div>
+
+          <div className="topic-grid">
+            {topics.map((topic) => (
+              <article className="topic-card" key={topic.title}>
+                <div className={`topic-icon topic-icon-${topic.tone}`}>
+                  {topic.icon}
+                </div>
+
+                <h3 className="topic-name">{topic.title}</h3>
+
+                <p className="topic-description">{topic.description}</p>
+
+                <span className="topic-cta">Explore with Cognora →</span>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {/* HOW IT WORKS */}
+        <section className="section-block" id="how-it-works">
+          <div className="section-heading">
+            <div className="eyebrow">
+              <span className="eyebrow-dot" />
+              HOW IT WORKS
+            </div>
+
+            <h2 className="section-title">
+              A learning journey with a clear purpose.
+            </h2>
+
+            <p className="body-copy">
+              Cognora connects learning, application, and assessment in one
+              structured experience.
+            </p>
+          </div>
+
+          <div className="steps-grid">
+            {steps.map((step) => (
+              <article className="step-card" key={step.number}>
+                <span className="step-number">{step.number}</span>
+                <h3 className="topic-name">{step.title}</h3>
+                <p className="topic-description">{step.description}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {/* FEATURES */}
+        <section className="section-block" id="features">
+          <div className="feature-band">
+            <div>
+              <div className="eyebrow">
+                <span className="eyebrow-dot" />
+                THE COGNORA EXPERIENCE
+              </div>
+
+              <h2 className="section-title">
+                More than an explanation. A path to understanding.
+              </h2>
+
+              <p className="body-copy">
+                General-purpose AI chatbots can explain concepts and answer
+                questions. Cognora brings learning activities, practical
+                challenges, assessments, feedback, and retests together in a
+                dedicated learning journey.
+              </p>
+
+              <Link href="/login" className="button-primary">
+                Experience Cognora →
+              </Link>
+            </div>
+
+            <div className="feature-demo">
+              <div className="demo-line">
+                <span>Concept understanding</span>
+                <span>Learning</span>
+              </div>
+
+              <div className="demo-track">
+                <div className="demo-fill" style={{ width: "82%" }} />
+              </div>
+
+              <div className="demo-line">
+                <span>Practical application</span>
+                <span>Practice</span>
+              </div>
+
+              <div className="demo-track">
+                <div className="demo-fill" style={{ width: "68%" }} />
+              </div>
+
+              <div className="demo-line">
+                <span>Knowledge gaps</span>
+                <span>Identify</span>
+              </div>
+
+              <div className="demo-track">
+                <div className="demo-fill" style={{ width: "45%" }} />
+              </div>
+
+              <p className="body-copy">
+                Learn. Apply. Assess. Improve.
+              </p>
+            </div>
+          </div>
+
+          <div className="topic-grid">
+            {features.map((feature) => (
+              <article className="topic-card" key={feature.title}>
+                <div className="topic-icon topic-icon-green">
+                  {feature.icon}
+                </div>
+
+                <h3 className="topic-name">{feature.title}</h3>
+
+                <p className="topic-description">{feature.description}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {/* FINAL CTA */}
+        <section className="section-block">
+          <div className="section-heading">
+            <div className="eyebrow">
+              <span className="eyebrow-dot" />
+              YOUR NEXT STEP STARTS HERE
+            </div>
+
+            <h2 className="section-title">
+              Ready to learn beyond memorization?
+            </h2>
+
+            <p className="body-copy">
+              Start exploring concepts, take on practical challenges, and
+              discover what you are capable of understanding.
+            </p>
+
+            <div className="hero-actions">
+              <Link href="/login" className="button-primary">
+                Get started with Cognora →
+              </Link>
+
+              <Link href="/login" className="button-secondary">
+                Continue as a guest
+              </Link>
+            </div>
+          </div>
+        </section>
+
+        {/* FOOTER */}
+        <footer className="site-footer">
+          <Link href="/" className="brand">
+            <span className="brand-mark">C</span>
+            <span>Cognora</span>
+          </Link>
+
+          <p className="body-copy">
+            Beyond memorization. Into understanding.
+          </p>
+
+          <span>© {new Date().getFullYear()} Cognora</span>
+        </footer>
+      </div>
+    </main>
+  );
 }

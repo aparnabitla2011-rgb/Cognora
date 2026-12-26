@@ -1,7 +1,9 @@
+
 """Application logic for sessions, assessments, lessons, and retests.
 
 Routes in main.py stay thin and call these functions.
 """
+
 import json
 import uuid
 from dataclasses import asdict
@@ -12,22 +14,31 @@ from sqlalchemy.orm import Session as DBSession
 from .evaluator import ModelCall, evaluate_answer
 from .evidence import CheckedMark
 from .lessons import generate_lessons
-from .models import Evaluation, LearningSession, MixedPracticePlan, Retest, Scenario, Submission, Topic
+from .models import (
+    Evaluation,
+    LearningSession,
+    MixedPracticePlan,
+    Retest,
+    Scenario,
+    Submission,
+    Topic,
+)
 from .scenario_generator import generate_scenario, save_scenario
 from .schemas import CATEGORIES, Rubric
 from .scoring import score_assessment, score_retest, score_scenario
+
 
 FEEDBACK_SYSTEM_PROMPT = """You are writing short feedback for a learner after their answer was marked.
 Be encouraging, specific, and brief.
 
 Write exactly three sentences:
 1. Name the weakest category in plain words.
-2. Explain what the learner's answer was missing for the criterion named in the input, pointing to their quoted line if one is given. Do not give the full answer.
+2. Explain what the learner's answer was missing for the criterion named in the input, pointing to their quoted line if one is given.
 3. Give one concrete next step for the retest.
 
-Do not give the correct answer. Do not mention scores. Do not add a greeting or closing.
+Do not mention scores. Do not add a greeting or closing.
 
-Return JSON only, in this shape:
+Return JSON only:
 {"feedback": "<the three sentences>"}"""
 
 
@@ -45,32 +56,91 @@ def _get_session(db: DBSession, session_id: str) -> LearningSession:
 def _assessment_scenarios(db: DBSession, session_id: str) -> list[Scenario]:
     rows = db.scalars(
         select(Scenario)
-        .where(Scenario.session_id == session_id, Scenario.scenario_type == "assessment")
+        .where(
+            Scenario.session_id == session_id,
+            Scenario.scenario_type == "assessment",
+        )
         .order_by(Scenario.created_at)
     ).all()
+
     return rows if db.get(MixedPracticePlan, session_id) else rows[-2:]
 
 
-def _stored_marks(db: DBSession, scenario: Scenario) -> list[CheckedMark] | None:
-    row = db.scalars(
-        select(Evaluation)
-        .join(Submission, Evaluation.submission_id == Submission.id)
+def _serialize_mark(mark: CheckedMark) -> dict:
+    """Convert a checked criterion into JSON-safe stored data."""
+
+    return {
+        "id": mark.criterion_id,
+        "category": mark.category,
+        "status": mark.status,
+        "quote": mark.quote,
+        "flags": list(mark.flags),
+        "explanation": mark.explanation,
+        "demonstrated": mark.demonstrated,
+        "missing": mark.missing,
+        "error_type": mark.error_type,
+        "suggestion": mark.suggestion,
+        "improved_example": mark.improved_example,
+    }
+
+
+def _deserialize_mark(mark: dict) -> CheckedMark:
+    """Reconstruct a checked criterion, including older stored records."""
+
+    return CheckedMark(
+        criterion_id=mark["id"],
+        category=mark["category"],
+        status=mark["status"],
+        quote=mark.get("quote"),
+        flags=tuple(mark.get("flags", [])),
+        explanation=mark.get("explanation", ""),
+        demonstrated=mark.get("demonstrated", ""),
+        missing=mark.get("missing", ""),
+        error_type=mark.get("error_type", "none"),
+        suggestion=mark.get("suggestion", ""),
+        improved_example=mark.get("improved_example", ""),
+    )
+
+
+def _stored_evaluation(
+    db: DBSession,
+    scenario: Scenario,
+):
+    """Get the latest submission and evaluation for a scenario."""
+
+    return db.execute(
+        select(Submission, Evaluation)
+        .join(Evaluation, Evaluation.submission_id == Submission.id)
         .where(Submission.scenario_id == scenario.id)
         .order_by(Submission.submitted_at.desc())
     ).first()
-    if row is None:
+
+
+def _stored_marks(
+    db: DBSession,
+    scenario: Scenario,
+) -> list[CheckedMark] | None:
+
+    stored = _stored_evaluation(db, scenario)
+
+    if stored is None:
         return None
+
+    _, evaluation = stored
+
     return [
-        CheckedMark(m["id"], m["category"], m["status"], m["quote"], tuple(m["flags"]))
-        for m in row.marks
+        _deserialize_mark(mark)
+        for mark in evaluation.marks
     ]
 
 
 def get_latest_result(db: DBSession, session_id: str):
     scenarios = _assessment_scenarios(db, session_id)
-    marks = [_stored_marks(db, s) for s in scenarios]
-    if len(scenarios) < 2 or any(m is None for m in marks):
+    marks = [_stored_marks(db, scenario) for scenario in scenarios]
+
+    if len(scenarios) < 2 or any(mark is None for mark in marks):
         raise ValueError("finish the assessment before starting a retest")
+
     return score_assessment(marks)
 
 
@@ -78,48 +148,150 @@ def list_topics(db: DBSession):
     return db.scalars(select(Topic).order_by(Topic.name)).all()
 
 
-def start_session(db: DBSession, topic_id: str, call_model: ModelCall):
+
+def start_session(
+    db: DBSession,
+    topic_id: str,
+    call_model: ModelCall,
+    subtopic_name: str | None = None,
+):
     topic = db.get(Topic, topic_id)
+
     if topic is None:
         raise NotFound("topic not found")
-    session = LearningSession(id=str(uuid.uuid4()), topic_id=topic.id)
+
+    session = LearningSession(
+        id=str(uuid.uuid4()),
+        topic_id=topic.id,
+        subtopic=subtopic_name,
+    )
+
     db.add(session)
     db.commit()
-    generated = generate_scenario(topic.name, call_model)
-    return session, save_scenario(db, session.id, "opening", generated)
+
+    generated = generate_scenario(
+        topic.name,
+        call_model,
+        subtopic_name=subtopic_name,
+    )
+
+    return session, save_scenario(
+        db,
+        session.id,
+        "opening",
+        generated,
+        subtopic_name=subtopic_name,
+    )
 
 
-def record_challenge(db: DBSession, session_id: str, scenario_id: str, answer: str) -> None:
-    """Saves the learner's opening attempt for their history. checks.py scores it."""
+
+def record_challenge(
+    db: DBSession,
+    session_id: str,
+    scenario_id: str,
+    answer: str,
+) -> None:
+    """Saves the learner's opening attempt for their history."""
+
     _get_session(db, session_id)
+
     scenario = db.get(Scenario, scenario_id)
-    if scenario is None or scenario.session_id != session_id or scenario.scenario_type != "opening":
+
+    if (
+        scenario is None
+        or scenario.session_id != session_id
+        or scenario.scenario_type != "opening"
+    ):
         raise NotFound("challenge not found")
-    db.add(Submission(id=str(uuid.uuid4()), scenario_id=scenario_id, answer=answer))
+
+    db.add(
+        Submission(
+            id=str(uuid.uuid4()),
+            scenario_id=scenario_id,
+            answer=answer,
+        )
+    )
+
     db.commit()
 
 
-def create_assessment(db: DBSession, session_id: str, call_model: ModelCall) -> list[Scenario]:
+def create_assessment(
+    db: DBSession,
+    session_id: str,
+    call_model: ModelCall,
+) -> list[Scenario]:
+
     session = _get_session(db, session_id)
     topic = db.get(Topic, session.topic_id)
     plan = db.get(MixedPracticePlan, session.id)
+
     if plan:
         existing = db.scalars(
             select(Scenario)
-            .where(Scenario.session_id == session.id, Scenario.scenario_type == "assessment")
+            .where(
+                Scenario.session_id == session.id,
+                Scenario.scenario_type == "assessment",
+            )
             .order_by(Scenario.created_at)
         ).all()
-        if len(existing) == len(plan.subtopics) and all(row.rubric.get("_subtopic") for row in existing):
+
+        if (
+            len(existing) == len(plan.subtopics)
+            and all(row.rubric.get("_subtopic") for row in existing)
+        ):
             return existing
+
         generated_rows = []
+
         for subtopic in plan.subtopics:
-            generated = generate_scenario(topic.name, call_model, subtopic_name=subtopic)
-            generated_rows.append(save_scenario(db, session.id, "assessment", generated, subtopic_name=subtopic))
+            generated = generate_scenario(
+                topic.name,
+                call_model,
+                subtopic_name=subtopic,
+            )
+
+            generated_rows.append(
+                save_scenario(
+                    db,
+                    session.id,
+                    "assessment",
+                    generated,
+                    subtopic_name=subtopic,
+                )
+            )
+
         return generated_rows
 
-    first = generate_scenario(topic.name, call_model)
-    second = generate_scenario(topic.name, call_model, avoid_contexts=[first.scenario[:120]])
-    return [save_scenario(db, session.id, "assessment", first), save_scenario(db, session.id, "assessment", second)]
+
+    first = generate_scenario(
+        topic.name,
+        call_model,
+        subtopic_name=session.subtopic,
+    )
+
+    second = generate_scenario(
+        topic.name,
+        call_model,
+        avoid_contexts=[first.scenario[:120]],
+        subtopic_name=session.subtopic,
+    )
+
+    return [
+        save_scenario(
+            db,
+            session.id,
+            "assessment",
+            first,
+            subtopic_name=session.subtopic,
+        ),
+        save_scenario(
+            db,
+            session.id,
+            "assessment",
+            second,
+            subtopic_name=session.subtopic,
+        ),
+    ]
 
 
 
@@ -129,8 +301,11 @@ def _evaluate(
     answer: str,
     call_model: ModelCall,
 ) -> list[CheckedMark]:
+
+    rubric = Rubric.model_validate(scenario.rubric)
+
     marks = evaluate_answer(
-        Rubric.model_validate(scenario.rubric),
+        rubric,
         scenario.text,
         scenario.question,
         answer,
@@ -139,9 +314,13 @@ def _evaluate(
 
     category_scores = score_scenario(marks)
     total = sum(category_scores.values())
+
     weakest = min(
         CATEGORIES,
-        key=lambda c: (category_scores[c], CATEGORIES.index(c)),
+        key=lambda category: (
+            category_scores[category],
+            CATEGORIES.index(category),
+        ),
     )
 
     submission = Submission(
@@ -151,27 +330,19 @@ def _evaluate(
     )
 
     db.add(submission)
-
-    # Ensure the submission is inserted before creating its evaluation.
     db.flush()
 
     evaluation = Evaluation(
         id=str(uuid.uuid4()),
         submission_id=submission.id,
-        marks=[
-            {
-                "id": m.criterion_id,
-                "category": m.category,
-                "status": m.status,
-                "quote": m.quote,
-                "flags": list(m.flags),
-            }
-            for m in marks
-        ],
+        marks=[_serialize_mark(mark) for mark in marks],
         category_scores=category_scores,
         total=total,
         weakest=weakest,
-        provisional=any(m.status == "unclear" for m in marks),
+        provisional=any(
+            mark.status == "unclear"
+            for mark in marks
+        ),
     )
 
     db.add(evaluation)
@@ -180,124 +351,451 @@ def _evaluate(
     return marks
 
 
+def _feedback(
+    weakest: str,
+    evidence: list[dict],
+    call_model: ModelCall,
+) -> str:
 
-def _feedback(weakest: str, evidence: list[dict], call_model: ModelCall) -> str:
     gap = evidence[0] if evidence else None
+
     if gap is None:
-        prompt = f"Weakest category: {weakest}\nCriterion not fully met: none\nQuote from the learner's answer: none"
+        prompt = (
+            f"Weakest category: {weakest}\n"
+            "Criterion not fully met: none\n"
+            "Quote from the learner's answer: none"
+        )
     else:
         prompt = (
             f"Weakest category: {weakest}\n"
             f"Criterion not fully met: {gap['criterion']}\n"
-            f"Quote from the learner's answer: {gap['quote'] or 'none'}"
+            f"Quote from the learner's answer: "
+            f"{gap['quote'] or 'none'}"
         )
-    fallback = f"Your weakest area is {weakest}. Reread the scenario and state one clear reason for your answer."
+
+    fallback = (
+        f"Your weakest area is {weakest}. "
+        "Review the criteria and explain your reasoning clearly. "
+        "Then try a new scenario to strengthen your understanding."
+    )
+
     try:
-        reply = json.loads(call_model(FEEDBACK_SYSTEM_PROMPT, prompt))
-        return str(reply["feedback"]).strip() or fallback
-    except Exception as exc:  # feedback is a convenience; a failure must not hide the score
+        reply = json.loads(
+            call_model(FEEDBACK_SYSTEM_PROMPT, prompt)
+        )
+
+        feedback = reply.get("feedback", "")
+
+        return str(feedback).strip() or fallback
+
+    except Exception as exc:
+        # Feedback is a convenience; a failure must not hide the score.
         print(f"[feedback] using fallback: {exc!r}")
         return fallback
 
 
-def submit_assessment(db: DBSession, session_id: str, answers: dict[str, str], call_model: ModelCall):
+def _criterion_breakdown(
+    scenarios: list[Scenario],
+    scenario_marks: list[list[CheckedMark]],
+) -> list[dict]:
+    """Build criterion-level explanations and deterministic point awards."""
+
+    breakdown = []
+
+    scenario_count = len(scenarios)
+
+    if scenario_count == 0:
+        return breakdown
+
+    # Each category has two criteria in every scenario.
+    # Each category is worth 25 points across the full assessment.
+    points_per_criterion = 25 / (2 * scenario_count)
+
+    for situation, (scenario, marks) in enumerate(
+        zip(scenarios, scenario_marks),
+        start=1,
+    ):
+        rubric = Rubric.model_validate(scenario.rubric)
+        criteria = {
+            criterion.id: criterion
+            for criterion in rubric.criteria
+        }
+
+        for mark in marks:
+            criterion = criteria[mark.criterion_id]
+
+            multiplier = {
+                "present": 1.0,
+                "partial": 0.5,
+                "absent": 0.0,
+                "unclear": 0.0,
+            }[mark.status]
+
+            earned = round(
+                points_per_criterion * multiplier,
+                3,
+            )
+
+            breakdown.append({
+                "situation": situation,
+                "scenario_title": scenario.text,
+                "subtopic": scenario.rubric.get("_subtopic"),
+                "criterion_id": mark.criterion_id,
+                "criterion": criterion.text,
+                "category": mark.category,
+                "status": mark.status,
+                "quote": mark.quote,
+                "explanation": mark.explanation,
+                "demonstrated": mark.demonstrated,
+                "missing": mark.missing,
+                "error_type": mark.error_type,
+                "suggestion": mark.suggestion,
+                "improved_example": mark.improved_example,
+                "points_earned": earned,
+                "points_possible": round(points_per_criterion, 3),
+                "flags": list(mark.flags),
+            })
+
+    return breakdown
+
+
+
+def submit_assessment(
+    db: DBSession,
+    session_id: str,
+    answers: dict[str, str],
+    call_model: ModelCall,
+):
     _get_session(db, session_id)
+
     scenarios = _assessment_scenarios(db, session_id)
-    if len(scenarios) < 2 or set(answers) != {s.id for s in scenarios}:
-        raise ValueError("answers must cover every current assessment scenario")
-    scenario_marks = [_evaluate(db, s, answers[s.id], call_model) for s in scenarios]
+
+    if (
+        len(scenarios) < 2
+        or set(answers) != {scenario.id for scenario in scenarios}
+    ):
+        raise ValueError(
+            "answers must cover every current assessment scenario"
+        )
+
+    scenario_marks = [
+        _evaluate(
+            db,
+            scenario,
+            answers[scenario.id],
+            call_model,
+        )
+        for scenario in scenarios
+    ]
+
     result = score_assessment(scenario_marks)
+
     evidence = []
-    for number, (scenario, marks) in enumerate(zip(scenarios, scenario_marks), start=1):
-        texts = {c["id"]: c["text"] for c in scenario.rubric["criteria"]}
-        for m in marks:
-            if m.category == result.weakest and m.status != "present":
+
+    for number, (scenario, marks) in enumerate(
+        zip(scenarios, scenario_marks),
+        start=1,
+    ):
+        texts = {
+            criterion["id"]: criterion["text"]
+            for criterion in scenario.rubric["criteria"]
+        }
+
+        for mark in marks:
+            if (
+                mark.category == result.weakest
+                and mark.status != "present"
+            ):
                 evidence.append({
                     "situation": number,
-                    "criterion": texts[m.criterion_id],
-                    "status": m.status,
-                    "quote": m.quote,
+                    "criterion": texts[mark.criterion_id],
+                    "status": mark.status,
+                    "quote": mark.quote,
                 })
-    feedback = _feedback(result.weakest, evidence, call_model)
+
+    feedback = _feedback(
+        result.weakest,
+        evidence,
+        call_model,
+    )
+
+    # Save feedback in the first scenario's evaluation.
+    stored = _stored_evaluation(db, scenarios[0])
+
+    if stored is not None:
+        _, evaluation = stored
+        evaluation.feedback = feedback
+        db.commit()
+
     subtopic_scores = {}
+
     for scenario, marks in zip(scenarios, scenario_marks):
         subtopic = scenario.rubric.get("_subtopic")
+
         if subtopic:
-            # One scenario contributes a score out of 100 for its selected subtopic.
-            subtopic_scores[subtopic] = round(sum(score_scenario(marks).values()) * 2, 1)
-    return result, feedback, evidence, subtopic_scores
+            subtopic_scores[subtopic] = round(
+                sum(score_scenario(marks).values()) * 2,
+                1,
+            )
+
+    breakdown = _criterion_breakdown(
+        scenarios,
+        scenario_marks,
+    )
+
+    return (
+        result,
+        feedback,
+        evidence,
+        subtopic_scores,
+        breakdown,
+    )
 
 
-def session_results(db: DBSession, session_id: str) -> dict:
+
+def session_results(
+    db: DBSession,
+    session_id: str,
+) -> dict:
+
     _get_session(db, session_id)
-    try:
-        assessment = get_latest_result(db, session_id)
-        assessment_out = {**asdict(assessment), "provisional": assessment.provisional}
-    except ValueError:
+
+    scenarios = _assessment_scenarios(db, session_id)
+
+    stored_marks = [
+        _stored_marks(db, scenario)
+        for scenario in scenarios
+    ]
+
+    complete = (
+        len(scenarios) >= 2
+        and all(marks is not None for marks in stored_marks)
+    )
+
+    if complete:
+        assessment = score_assessment(stored_marks)
+
+        breakdown = _criterion_breakdown(
+            scenarios,
+            stored_marks,
+        )
+
+        # Rebuild evidence from saved evaluation marks.
+        evidence = []
+
+        for number, (scenario, marks) in enumerate(
+            zip(scenarios, stored_marks),
+            start=1,
+        ):
+            texts = {
+                criterion["id"]: criterion["text"]
+                for criterion in scenario.rubric["criteria"]
+            }
+
+            for mark in marks:
+                if (
+                    mark.category == assessment.weakest
+                    and mark.status != "present"
+                ):
+                    evidence.append({
+                        "situation": number,
+                        "criterion": texts[mark.criterion_id],
+                        "status": mark.status,
+                        "quote": mark.quote,
+                    })
+
+        # Feedback was saved with the first scenario's evaluation.
+        first_stored = _stored_evaluation(db, scenarios[0])
+        feedback = (
+            first_stored[1].feedback
+            if first_stored is not None
+            else None
+        )
+
+        assessment_out = {
+            **asdict(assessment),
+            "provisional": assessment.provisional,
+            "feedback": feedback,
+            "evidence": evidence,
+            "criterion_breakdown": breakdown,
+        }
+    else:
         assessment_out = None
+        breakdown = []
+
+
     retests = db.scalars(
-        select(Retest).where(Retest.session_id == session_id).order_by(Retest.submitted_at)
+        select(Retest)
+        .where(Retest.session_id == session_id)
+        .order_by(Retest.submitted_at)
     ).all()
+
     subtopic_scores = {}
-    for scenario in _assessment_scenarios(db, session_id):
+
+    for scenario, marks in zip(scenarios, stored_marks):
         subtopic = scenario.rubric.get("_subtopic")
-        marks = _stored_marks(db, scenario)
+
         if subtopic and marks:
-            subtopic_scores[subtopic] = round(sum(score_scenario(marks).values()) * 2, 1)
+            subtopic_scores[subtopic] = round(
+                sum(score_scenario(marks).values()) * 2,
+                1,
+            )
+
     return {
         "assessment": assessment_out,
         "subtopic_scores": subtopic_scores,
+        "criterion_breakdown": breakdown,
         "retests": [
-            {"category": r.category, "original": r.original_score,
-             "retest": r.retest_score, "improvement": r.improvement}
-            for r in retests
+            {
+                "category": retest.category,
+                "original": retest.original_score,
+                "retest": retest.retest_score,
+                "improvement": retest.improvement,
+            }
+            for retest in retests
         ],
     }
 
 
-def create_retest(db: DBSession, session_id: str, call_model: ModelCall) -> Scenario:
+
+def create_retest(
+    db: DBSession,
+    session_id: str,
+    call_model: ModelCall,
+) -> Scenario:
+
     session = _get_session(db, session_id)
     topic = db.get(Topic, session.topic_id)
+
     weakest = get_latest_result(db, session_id).weakest
-    avoid = [s.text[:120] for s in _assessment_scenarios(db, session_id)]
-    generated = generate_scenario(topic.name, call_model, avoid_contexts=avoid)
-    return save_scenario(db, session_id, "retest", generated, category=weakest)
 
-
-def submit_retest(db: DBSession, session_id: str, scenario_id: str, answer: str, call_model: ModelCall):
-    _get_session(db, session_id)
-    scenario = db.get(Scenario, scenario_id)
-    if scenario is None or scenario.session_id != session_id or scenario.scenario_type != "retest":
-        raise NotFound("retest not found")
-    category = scenario.category
-    original = get_latest_result(db, session_id).category_scores[category]
-    marks = _evaluate(db, scenario, answer, call_model)
-    weak_marks = [m for m in marks if m.category == category]
-    outcome = score_retest(category, weak_marks, original)
-    db.add(Retest(
-        id=str(uuid.uuid4()),
-        session_id=session_id,
-        category=category,
-        original_score=outcome.original,
-        retest_score=outcome.score,
-        improvement=outcome.improvement,
-    ))
-    db.commit()
-    texts = {c["id"]: c["text"] for c in scenario.rubric["criteria"]}
-    evidence = [
-        {"criterion": texts[m.criterion_id], "status": m.status, "quote": m.quote}
-        for m in weak_marks
-        if m.status != "present"
+    avoid = [
+        scenario.text[:120]
+        for scenario in _assessment_scenarios(db, session_id)
     ]
+
+    generated = generate_scenario(
+        topic.name,
+        call_model,
+        avoid_contexts=avoid,
+        subtopic_name=session.subtopic,
+    )
+
+    return save_scenario(
+        db,
+        session_id,
+        "retest",
+        generated,
+        category=weakest,
+        subtopic_name=session.subtopic,
+    )
+
+
+
+def submit_retest(
+    db: DBSession,
+    session_id: str,
+    scenario_id: str,
+    answer: str,
+    call_model: ModelCall,
+):
+
+    _get_session(db, session_id)
+
+    scenario = db.get(Scenario, scenario_id)
+
+    if (
+        scenario is None
+        or scenario.session_id != session_id
+        or scenario.scenario_type != "retest"
+    ):
+        raise NotFound("retest not found")
+
+    category = scenario.category
+
+    original = get_latest_result(
+        db,
+        session_id,
+    ).category_scores[category]
+
+    marks = _evaluate(
+        db,
+        scenario,
+        answer,
+        call_model,
+    )
+
+    weak_marks = [
+        mark
+        for mark in marks
+        if mark.category == category
+    ]
+
+    outcome = score_retest(
+        category,
+        weak_marks,
+        original,
+    )
+
+    db.add(
+        Retest(
+            id=str(uuid.uuid4()),
+            session_id=session_id,
+            category=category,
+            original_score=outcome.original,
+            retest_score=outcome.score,
+            improvement=outcome.improvement,
+        )
+    )
+
+    db.commit()
+
+    rubric = Rubric.model_validate(scenario.rubric)
+
+    texts = {
+        criterion.id: criterion.text
+        for criterion in rubric.criteria
+    }
+
+    evidence = [
+        {
+            "criterion": texts[mark.criterion_id],
+            "status": mark.status,
+            "quote": mark.quote,
+            "explanation": mark.explanation,
+            "demonstrated": mark.demonstrated,
+            "missing": mark.missing,
+            "error_type": mark.error_type,
+            "suggestion": mark.suggestion,
+            "improved_example": mark.improved_example,
+        }
+        for mark in weak_marks
+    ]
+
     return outcome, evidence
 
 
-def create_lessons(db: DBSession, session_id: str, call_model: ModelCall):
+def create_lessons(
+    db: DBSession,
+    session_id: str,
+    call_model: ModelCall,
+):
+
     session = _get_session(db, session_id)
     topic = db.get(Topic, session.topic_id)
+
     opening = db.scalars(
         select(Scenario)
-        .where(Scenario.session_id == session_id, Scenario.scenario_type == "opening")
+        .where(
+            Scenario.session_id == session_id,
+            Scenario.scenario_type == "opening",
+        )
         .order_by(Scenario.created_at.desc())
     ).first()
-    return generate_lessons(topic.name, opening.text if opening else "", call_model)
+
+    return generate_lessons(
+    topic.name,
+    opening.text if opening else "",
+    call_model,
+    subtopic_name=session.subtopic,
+)

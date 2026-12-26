@@ -16,13 +16,19 @@ OTHER_GUEST = {"X-Guest-Id": "guest-beta-002"}
 
 
 def fake_model(system, user):
-    if "You write one practice scenario" in system:
-        criteria = [{"category": c, "text": f"{c} check {i} is met"} for c in CATEGORIES for i in (1, 2)]
+    if "Create one realistic engineering practice scenario" in system:
+        criteria = [
+            {"category": c, "text": f"{c} check {i} is met"}
+            for c in CATEGORIES
+            for i in (1, 2)
+        ]
+
         return json.dumps({
             "scenario": "A food delivery app stores fifty thousand restaurants and users search them by ID every second.",
             "question": "Which structure would you choose, and why?",
             "criteria": criteria,
         })
+
     return "unused"
 
 
@@ -91,10 +97,26 @@ def test_logout_ends_the_login(client):
 
 
 def test_guest_cannot_open_another_guests_session(client):
-    sid = client.post("/sessions", json={"topic_id": "dbms"}, headers=GUEST).json()["session_id"]
-    assert client.get(f"/sessions/{sid}/results", headers=OTHER_GUEST).status_code == 404
-    assert client.get(f"/sessions/{sid}/results", headers=GUEST).status_code == 200
+    response = client.post(
+        "/sessions",
+        json={"topic_id": "dbms"},
+        headers=GUEST
+    )
+    assert response.status_code == 200
 
+    sid = response.json()["session_id"]
+
+    denied = client.get(
+        f"/sessions/{sid}/results",
+        headers=OTHER_GUEST
+    )
+    assert denied.status_code == 404
+
+    allowed = client.get(
+        f"/sessions/{sid}/results",
+        headers=GUEST
+    )
+    assert allowed.status_code == 200
 
 def test_history_shows_only_the_owners_sessions(client):
     token = register(client)

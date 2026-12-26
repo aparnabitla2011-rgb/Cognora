@@ -50,7 +50,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (hasAccess()) router.replace("/");
+    if (hasAccess()) router.replace("/dashboard");
   }, [router]);
 
   async function submit(e: FormEvent) {
@@ -63,7 +63,7 @@ export default function LoginPage() {
           ? await api.register(name.trim(), email.trim(), password)
           : await api.login(email.trim(), password);
       saveSignIn(response.token, response.user);
-      router.replace("/");
+      router.replace("/dashboard");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
       setBusy(false);
@@ -72,7 +72,7 @@ export default function LoginPage() {
 
   function continueAsGuest() {
     startGuestMode();
-    router.replace("/");
+    router.replace("/dashboard");
   }
 
   return (
