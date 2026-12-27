@@ -12,7 +12,7 @@ const navGroups = [
     label: "LEARNING",
     items: [
       ["Dashboard", "/dashboard", "⌂"],
-      ["Explore Subjects", "/#subjects", "◈"],
+      ["Explore Subjects", "/subjects", "◈"],
       ["My Learning", "/my-learning", "▣"],
       ["Assessments", "/assessments", "▤"],
       ["Mixed Practice", "/mixed-practice", "⤨"],
