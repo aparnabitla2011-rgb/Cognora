@@ -22,14 +22,82 @@ LESSON = {
     "key_point": "Hash tables give average constant-time lookup, which doesn't grow with the number of items.",
 }
 
+mixed_scenario_count = 0
 
 def fake_model(system, user):
+    # MIXED PRACTICE: return the new integrated scenario format.
+    if "MIXED PRACTICE REQUIREMENTS" in user:
+        criteria = [
+            {"category": c, "text": f"{c} check {i} is met"}
+            for c in CATEGORIES
+            for i in (1, 2)
+        ]
+
+        selected = re.findall(
+            r"^- (.+)$",
+            user,
+            re.MULTILINE,
+        )
+
+        selected = [
+            name.strip()
+            for name in selected
+            if name.strip()
+        ]
+
+        criterion_subtopics = {}
+        counts = {category: 0 for category in CATEGORIES}
+
+        for criterion in criteria:
+            category = criterion["category"]
+            counts[category] += 1
+
+            criterion_id = f"{category}_{counts[category]}"
+
+            # Distribute selected subtopics across the criteria.
+            criterion_subtopics[criterion_id] = [
+                selected[
+                    (len(criterion_subtopics) % len(selected))
+                ]
+            ]
+
+        # Ensure every selected subtopic is covered.
+        for index, name in enumerate(selected):
+            criterion_id = list(criterion_subtopics.keys())[
+                index % len(criterion_subtopics)
+            ]
+
+            if name not in criterion_subtopics[criterion_id]:
+                criterion_subtopics[criterion_id].append(name)
+
+        global mixed_scenario_count
+        questions = [
+            "How would you organize restaurant records and support fast searches?",
+            "How would you manage incoming orders and process them efficiently?",
+            "How would you represent delivery routes and connect related locations?",
+        ]
+        question = questions[mixed_scenario_count % len(questions)]
+        mixed_scenario_count += 1
+
+        return json.dumps({
+            "scenario": (
+                "A food delivery platform manages restaurants, "
+                "customer orders and delivery routes using several "
+                "interconnected data structures."
+            ),
+            "question": question,
+            "criteria": criteria,
+            "criterion_subtopics": criterion_subtopics,
+        })
+
+    # NORMAL ASSESSMENT: preserve the existing response format.
     if "Create one realistic engineering practice scenario" in system:
         criteria = [
             {"category": c, "text": f"{c} check {i} is met"}
             for c in CATEGORIES
             for i in (1, 2)
         ]
+
         return json.dumps({
             "scenario": "A food delivery app stores fifty thousand restaurants and users search them by ID every second.",
             "question": "Which structure would you choose, and why?",
@@ -65,6 +133,7 @@ def fake_model(system, user):
         })
 
     return "Your weakest area is concept. Reread the scenario and state one clear reason."
+
 
 
 @pytest.fixture
@@ -228,35 +297,93 @@ def test_reloading_the_transfer_page_keeps_the_same_situation(client):
     second = client.post(f"/sessions/{sid}/transfer").json()
     assert first["scenario_id"] == second["scenario_id"]
 
-def test_subject_specific_mixed_practice_generates_one_scenario_per_selected_subtopic(client):
+
+def test_subject_specific_mixed_practice_generates_three_integrated_scenarios(client):
     selected = ["Arrays", "Linked Lists", "Trees"]
-    started = client.post("/mixed-practice/start", json={
-        "topic_id": "data-structures",
-        "subtopics": selected,
-    })
+
+    started = client.post(
+        "/mixed-practice/start",
+        json={
+            "topic_id": "data-structures",
+            "subtopics": selected,
+        },
+    )
+
     assert started.status_code == 200
+
     session = started.json()
+
     assert session["subtopics"] == selected
     assert session["scenario_count"] == 3
 
-    assessment = client.post(f"/sessions/{session['session_id']}/assessment")
-    assert assessment.status_code == 200
-    scenarios = assessment.json()["scenarios"]
-    assert len(scenarios) == 3
-    assert [item["subtopic"] for item in scenarios] == selected
-    reloaded = client.post(f"/sessions/{session['session_id']}/assessment").json()["scenarios"]
-    assert [item["id"] for item in reloaded] == [item["id"] for item in scenarios]
+    assessment = client.post(
+        f"/sessions/{session['session_id']}/assessment"
+    )
 
+    assert assessment.status_code == 200
+
+    scenarios = assessment.json()["scenarios"]
+
+    # Exactly three integrated scenarios.
+    assert len(scenarios) == 3
+
+    # Every scenario must cover all selected subtopics.
+    for item in scenarios:
+        assert item["subtopic"] is None
+        assert item["subtopics"] == selected
+
+    # Each scenario must have a unique question.
+    assert len({
+        item["question"] for item in scenarios
+    }) == 3
+
+    # Revisiting must reuse the same scenarios.
+    reloaded_response = client.post(
+        f"/sessions/{session['session_id']}/assessment"
+    )
+
+    assert reloaded_response.status_code == 200
+
+    reloaded = reloaded_response.json()["scenarios"]
+
+    assert [
+        item["id"] for item in reloaded
+    ] == [
+        item["id"] for item in scenarios
+    ]
+
+    # Submit answers to all three integrated scenarios.
     submitted = client.post(
         f"/sessions/{session['session_id']}/assessment/submit",
-        json={"answers": {item["id"]: ANSWER for item in scenarios}},
+        json={
+            "answers": {
+                item["id"]: ANSWER
+                for item in scenarios
+            }
+        },
     )
-    assert submitted.status_code == 200
-    assert set(submitted.json()["subtopic_scores"]) == set(selected)
-    assert all(0 <= value <= 100 for value in submitted.json()["subtopic_scores"].values())
 
-    results = client.get(f"/sessions/{session['session_id']}/results").json()
-    assert set(results["subtopic_scores"]) == set(selected)
+    assert submitted.status_code == 200
+
+    subtopic_scores = submitted.json()["subtopic_scores"]
+
+    assert set(subtopic_scores) == set(selected)
+
+    assert all(
+        0 <= value <= 100
+        for value in subtopic_scores.values()
+    )
+
+    # Results must retain all individual subtopic scores.
+    results = client.get(
+        f"/sessions/{session['session_id']}/results"
+    )
+
+    assert results.status_code == 200
+
+    assert set(
+        results.json()["subtopic_scores"]
+    ) == set(selected)
 
 
 def test_mixed_practice_rejects_fewer_than_two_subtopics(client):

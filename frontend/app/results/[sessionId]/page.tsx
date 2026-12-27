@@ -614,28 +614,52 @@ export default function Results() {
         <GapList gaps={gaps} />
       )}
 
-      {latestRetest && (
-        <section className="panel-soft">
-          <span className="eyebrow">✦ Retest progress</span>
 
-          <h2 className="font-display text-2xl mt-2">
-            Your latest improvement
-          </h2>
+<section className="panel-soft space-y-4">
+  <span className="eyebrow">✦ Your next learning step</span>
 
-          <p className="body-copy mt-2">
-            {LABELS[weakest] ?? weakest}:{" "}
-            {latestRetest.original.toFixed(1)} →{" "}
-            {latestRetest.retest.toFixed(1)} points.
-          </p>
+  <h2 className="font-display text-2xl">
+    Strengthen your weakest area.
+  </h2>
 
-          <p className="helper-text mt-2">
-            Improvement: {latestRetest.improvement.toFixed(1)} points
-          </p>
-        </section>
-      )}
+  <p className="body-copy">
+    Your current focus is {LABELS[weakest] ?? weakest}.
+    Complete a focused retest to check how much your
+    understanding has improved.
+  </p>
+
+  {latestRetest && (
+    <div>
+      <p className="body-copy">
+        Latest improvement: {latestRetest.original.toFixed(1)}
+        {" → "}
+        {latestRetest.retest.toFixed(1)} points.
+      </p>
+
+      <p className="helper-text mt-1">
+        Improvement: {latestRetest.improvement.toFixed(1)} points
+      </p>
+    </div>
+  )}
+
+  <Link
+    className="button-primary inline-flex"
+    href={`/retest/${sessionId}`}
+  >
+    {latestRetest ? "Retake assessment ↗" : "Start retest ↗"}
+  </Link>
+</section>
+
 
       <div className="flex flex-wrap gap-3">
-        <Link className="button-primary" href="/history">
+        <Link
+          className="button-primary"
+          href={`/retest/${sessionId}`}
+        >
+          Start retest ↗
+        </Link>
+
+        <Link className="button-secondary" href="/history">
           View learning history ↗
         </Link>
       </div>

@@ -76,11 +76,24 @@ Return JSON only:
   "scenario": "...",
   "question": "...",
   "criteria": [
-    {
-      "category": "concept|reasoning|application|accuracy",
-      "text": "..."
-    }
-  ]
+    {"category": "concept", "text": "..."},
+    {"category": "concept", "text": "..."},
+    {"category": "reasoning", "text": "..."},
+    {"category": "reasoning", "text": "..."},
+    {"category": "application", "text": "..."},
+    {"category": "application", "text": "..."},
+    {"category": "accuracy", "text": "..."},
+    {"category": "accuracy", "text": "..."}
+],
+"criterion_subtopics": {
+    "concept_1": ["..."],
+    "concept_2": ["..."],
+    "reasoning_1": ["..."],
+    "reasoning_2": ["..."],
+    "application_1": ["..."],
+    "application_2": ["..."],
+    "accuracy_1": ["..."],
+    "accuracy_2": ["..."]
 }
 """
 
@@ -100,11 +113,20 @@ class DraftScenario(BaseModel):
     question: str = Field(min_length=10)
     criteria: list[DraftCriterion]
 
+class MixedDraftScenario(BaseModel):
+    scenario: str = Field(min_length=40)
+    question: str = Field(min_length=10)
+    criteria: list[DraftCriterion]
+    criterion_subtopics: dict[str, list[str]]
 
 class GeneratedScenario(BaseModel):
     scenario: str
     question: str
     rubric: Rubric
+
+class GeneratedMixedScenario(BaseModel):
+    generated: GeneratedScenario
+    criterion_subtopics: dict[str, list[str]]
 
 
 def assign_ids(criteria: list[DraftCriterion]) -> Rubric:
@@ -160,6 +182,193 @@ def generate_scenario(
         except ScenarioError as exc:
             error = exc
     raise ScenarioError(f"scenario generation failed after {MAX_ATTEMPTS} attempts: {error}")
+
+
+
+def generate_mixed_scenario(
+    topic_name: str,
+    subtopics: list[str],
+    call_model: ModelCall,
+    avoid_contexts: list[str] | None = None,
+) -> GeneratedMixedScenario:
+    """
+    Generate one integrated Mixed Practice scenario with
+    criterion-to-subtopic associations.
+    """
+
+    if not subtopics:
+        raise ScenarioError(
+            "Mixed Practice requires selected subtopics."
+        )
+
+    avoid = ""
+    if avoid_contexts:
+        avoid = (
+            "\nAvoid repeating these previously used scenario settings: "
+            + "; ".join(avoid_contexts)
+        )
+
+    selected = "\n".join(f"- {name}" for name in subtopics)
+
+    prompt = f"""
+Subject: {topic_name}
+
+Required selected subtopics:
+{selected}
+
+MIXED PRACTICE REQUIREMENTS:
+
+1. Create ONE realistic engineering scenario integrating
+   ALL selected subtopics.
+
+2. Every selected subtopic must be meaningfully relevant
+   to solving the same underlying problem.
+
+3. Do not create separate questions for individual subtopics.
+
+4. Ask exactly ONE integrated question.
+
+5. Do not reveal the recommended solution.
+
+6. Generate exactly eight criteria:
+   - Two concept criteria.
+   - Two reasoning criteria.
+   - Two application criteria.
+   - Two accuracy criteria.
+
+7. Collectively, the criteria must assess ALL selected
+   subtopics.
+
+8. Create a different realistic situation from previous
+   Mixed Practice scenarios.
+
+9. Do not ignore any selected subtopic.
+
+CRITERION-TO-SUBTOPIC MAPPING:
+
+Also return a JSON object named "criterion_subtopics".
+
+Its keys must use the criterion IDs assigned by the code.
+
+IDs are generated in the order criteria appear:
+concept_1, concept_2,
+reasoning_1, reasoning_2,
+application_1, application_2,
+accuracy_1, accuracy_2.
+
+Each value must be a list containing the selected
+subtopics meaningfully assessed by that criterion.
+
+Every criterion must map to at least one subtopic.
+Every selected subtopic must appear in at least one mapping.
+Use only the exact selected subtopic names.
+
+{avoid}
+
+Return JSON only in this structure:
+
+{{
+  "scenario": "...",
+  "question": "...",
+  "criteria": [
+    {{
+      "category": "concept",
+      "text": "..."
+    }}
+  ],
+  "criterion_subtopics": {{
+    "concept_1": ["..."],
+    "concept_2": ["..."]
+  }}
+}}
+"""
+
+    error: ScenarioError | None = None
+
+    for _ in range(MAX_ATTEMPTS):
+        retry_prompt = prompt
+
+        if error is not None:
+            retry_prompt += (
+                f"\n\nYour previous reply was rejected: {error}. "
+                "Return corrected JSON only."
+            )
+
+        try:
+            draft = MixedDraftScenario.model_validate_json(
+                call_model(SYSTEM_PROMPT, retry_prompt)
+            )
+
+            if len(draft.criteria) != 8:
+                raise ScenarioError(
+                    f"Expected exactly 8 criteria, got {len(draft.criteria)}"
+                )
+
+            rubric = assign_ids(draft.criteria)
+
+            expected_ids = {
+                criterion.id for criterion in rubric.criteria
+            }
+
+            mapping = draft.criterion_subtopics
+
+            if set(mapping) != expected_ids:
+                raise ScenarioError(
+                    "Every criterion must have exactly one mapping entry."
+                )
+
+            for criterion_id, assigned in mapping.items():
+                if not assigned:
+                    raise ScenarioError(
+                        f"{criterion_id} has no subtopic association."
+                    )
+
+                if len(assigned) != len(set(assigned)):
+                    raise ScenarioError(
+                        f"{criterion_id} contains duplicate subtopics."
+                    )
+
+                if any(name not in subtopics for name in assigned):
+                    raise ScenarioError(
+                        f"{criterion_id} contains an unselected subtopic."
+                    )
+
+            covered = {
+                name
+                for assigned in mapping.values()
+                for name in assigned
+            }
+
+            missing = set(subtopics) - covered
+
+            if missing:
+                raise ScenarioError(
+                    "Some selected subtopics are not covered: "
+                    + ", ".join(sorted(missing))
+                )
+
+            generated = GeneratedScenario(
+                scenario=draft.scenario.strip(),
+                question=draft.question.strip(),
+                rubric=rubric,
+            )
+
+            return GeneratedMixedScenario(
+                generated=generated,
+                criterion_subtopics=mapping,
+            )
+
+        except ScenarioError as exc:
+            error = exc
+        except ValidationError as exc:
+            error = ScenarioError(f"invalid mixed scenario: {exc}")
+
+    raise ScenarioError(
+        f"Mixed Practice scenario generation failed "
+        f"after {MAX_ATTEMPTS} attempts: {error}"
+    )
+
+
 
 
 def save_scenario(

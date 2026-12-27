@@ -239,7 +239,7 @@ def start_mixed_practice(body: MixedPracticeStartIn, owner: str = Depends(auth.c
     db.add(MixedPracticePlan(session_id=session.id, subtopics=selected))
     db.commit()
     return {"session_id": session.id, "topic_id": topic.id, "topic_name": topic.name,
-            "subtopics": selected, "scenario_count": len(selected)}
+            "subtopics": selected, "scenario_count": 3}
 
 
 
@@ -352,6 +352,7 @@ def assessment(
                 "scenario": r.text,
                 "question": r.question,
                 "subtopic": r.rubric.get("_subtopic"),
+"subtopics": r.rubric.get("_subtopics", []),
             }
             for r in rows
         ]
@@ -438,3 +439,4 @@ def lessons(session_id: str, _owned: LearningSession = Depends(verified_session)
             db: DBSession = Depends(get_db), call_model: ModelCall = Depends(get_model_call)):
     items = run(lambda: services.create_lessons(db, session_id, call_model))
     return {"lessons": [item.model_dump() for item in items]}
+

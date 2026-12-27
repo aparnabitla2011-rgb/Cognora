@@ -23,9 +23,9 @@ from .models import (
     Submission,
     Topic,
 )
-from .scenario_generator import generate_scenario, save_scenario
+from .scenario_generator import generate_mixed_scenario, generate_scenario, save_scenario
 from .schemas import CATEGORIES, Rubric
-from .scoring import score_assessment, score_retest, score_scenario
+from .scoring import ASSESSMENT_CRITERION, _points, score_assessment, score_retest, score_scenario
 
 
 FEEDBACK_SYSTEM_PROMPT = """You are writing short feedback for a learner after their answer was marked.
@@ -215,6 +215,7 @@ def record_challenge(
     db.commit()
 
 
+
 def create_assessment(
     db: DBSession,
     session_id: str,
@@ -225,6 +226,7 @@ def create_assessment(
     topic = db.get(Topic, session.topic_id)
     plan = db.get(MixedPracticePlan, session.id)
 
+    # MIXED PRACTICE ONLY
     if plan:
         existing = db.scalars(
             select(Scenario)
@@ -235,34 +237,84 @@ def create_assessment(
             .order_by(Scenario.created_at)
         ).all()
 
+        selected_subtopics = list(plan.subtopics)
+
+        # Reuse the three integrated scenarios when revisiting.
         if (
-            len(existing) == len(plan.subtopics)
-            and all(row.rubric.get("_subtopic") for row in existing)
+            len(existing) == 3
+            and all(
+                row.rubric.get("_mixed_practice") is True
+                and row.rubric.get("_subtopics") == selected_subtopics
+                and row.rubric.get("_criterion_subtopics")
+                for row in existing
+            )
         ):
             return existing
 
-        generated_rows = []
-
-        for subtopic in plan.subtopics:
-            generated = generate_scenario(
-                topic.name,
-                call_model,
-                subtopic_name=subtopic,
+        # Never overwrite scenarios that already have learner submissions.
+        if existing:
+            submitted_ids = set(
+                db.scalars(
+                    select(Submission.scenario_id).where(
+                        Submission.scenario_id.in_(
+                            [row.id for row in existing]
+                        )
+                    )
+                ).all()
             )
 
-            generated_rows.append(
-                save_scenario(
-                    db,
-                    session.id,
-                    "assessment",
-                    generated,
-                    subtopic_name=subtopic,
+            if submitted_ids:
+                raise ValueError(
+                    "This Mixed Practice session already has submitted "
+                    "answers. Existing scenarios cannot be replaced."
                 )
+
+            raise ValueError(
+                "This Mixed Practice session contains scenarios from "
+                "the previous format. Start a new Mixed Practice session "
+                "to generate three integrated scenarios."
+            )
+
+        generated_rows = []
+        used_contexts = []
+
+        for _ in range(3):
+            mixed_generated = generate_mixed_scenario(
+                topic.name,
+                selected_subtopics,
+                call_model,
+                avoid_contexts=used_contexts,
+            )
+
+            row = save_scenario(
+                db,
+                session.id,
+                "assessment",
+                mixed_generated.generated,
+            )
+
+            # Store Mixed Practice-specific metadata.
+            row.rubric = {
+                **row.rubric,
+                "_mixed_practice": True,
+                "_subtopics": selected_subtopics,
+                "_criterion_subtopics": (
+                    mixed_generated.criterion_subtopics
+                ),
+            }
+
+            db.add(row)
+            db.commit()
+
+            generated_rows.append(row)
+
+            used_contexts.append(
+                mixed_generated.generated.scenario[:120]
             )
 
         return generated_rows
 
-
+    # NORMAL ASSESSMENT — KEEP EXISTING BEHAVIOUR
     first = generate_scenario(
         topic.name,
         call_model,
@@ -292,6 +344,8 @@ def create_assessment(
             subtopic_name=session.subtopic,
         ),
     ]
+
+
 
 
 
@@ -527,16 +581,77 @@ def submit_assessment(
         evaluation.feedback = feedback
         db.commit()
 
-    subtopic_scores = {}
+
+    subtopic_totals = {}
+    subtopic_counts = {}
 
     for scenario, marks in zip(scenarios, scenario_marks):
-        subtopic = scenario.rubric.get("_subtopic")
+        rubric = scenario.rubric
+
+        # NORMAL ASSESSMENT — PRESERVE EXISTING SCORING
+        subtopic = rubric.get("_subtopic")
 
         if subtopic:
-            subtopic_scores[subtopic] = round(
-                sum(score_scenario(marks).values()) * 2,
-                1,
+            subtopic_totals[subtopic] = (
+                sum(score_scenario(marks).values()) * 2
             )
+            subtopic_counts[subtopic] = 1
+            continue
+
+        # MIXED PRACTICE — SCORE CRITERIA BY SUBTOPIC
+        if rubric.get("_mixed_practice") is True:
+            criterion_subtopics = rubric.get(
+                "_criterion_subtopics", {}
+            )
+
+            criterion_scores = {}
+
+            for mark in marks:
+                criterion = next(
+                    (
+                        item
+                        for item in rubric["criteria"]
+                        if item["id"] == mark.criterion_id
+                    ),
+                    None,
+                )
+
+                if criterion is None:
+                    continue
+
+                criterion_scores[mark.criterion_id] = (
+                    mark, criterion
+                )
+
+            for criterion_id, assigned_subtopics in (
+                criterion_subtopics.items()
+            ):
+                item = criterion_scores.get(criterion_id)
+
+                if item is None:
+                    continue
+
+                mark, criterion = item
+
+                # Each criterion contributes equally within its category.
+                points = _points(mark, ASSESSMENT_CRITERION)
+
+                for name in assigned_subtopics:
+                    subtopic_totals[name] = (
+                        subtopic_totals.get(name, 0.0) + float(points)
+                    )
+                    subtopic_counts[name] = (
+                        subtopic_counts.get(name, 0) + 1
+                    )
+
+    subtopic_scores = {
+        name: round(
+            subtopic_totals[name] / subtopic_counts[name] * 16,
+            1,
+        )
+        for name in subtopic_totals
+        if subtopic_counts[name]
+    }
 
     breakdown = _criterion_breakdown(
         scenarios,
@@ -630,16 +745,85 @@ def session_results(
         .order_by(Retest.submitted_at)
     ).all()
 
-    subtopic_scores = {}
+    subtopic_totals = {}
+    subtopic_counts = {}
 
     for scenario, marks in zip(scenarios, stored_marks):
-        subtopic = scenario.rubric.get("_subtopic")
+        if not marks:
+            continue
 
-        if subtopic and marks:
-            subtopic_scores[subtopic] = round(
-                sum(score_scenario(marks).values()) * 2,
-                1,
+        rubric = scenario.rubric
+
+        # NORMAL ASSESSMENT — preserve existing scoring.
+        subtopic = rubric.get("_subtopic")
+
+        if subtopic:
+            subtopic_totals[subtopic] = (
+                sum(score_scenario(marks).values()) * 2
             )
+            subtopic_counts[subtopic] = 1
+            continue
+
+        # MIXED PRACTICE — rebuild scores from saved criterion mappings.
+        if rubric.get("_mixed_practice") is True:
+            criterion_subtopics = rubric.get(
+                "_criterion_subtopics", {}
+            )
+
+            criterion_scores = {}
+
+            for mark in marks:
+                criterion = next(
+                    (
+                        item
+                        for item in rubric["criteria"]
+                        if item["id"] == mark.criterion_id
+                    ),
+                    None,
+                )
+
+                if criterion is None:
+                    continue
+
+                criterion_scores[mark.criterion_id] = (
+                    mark,
+                    criterion,
+                )
+
+            for criterion_id, assigned_subtopics in (
+                criterion_subtopics.items()
+            ):
+                item = criterion_scores.get(criterion_id)
+
+                if item is None:
+                    continue
+
+                mark, criterion = item
+
+                points = _points(
+                    mark,
+                    ASSESSMENT_CRITERION,
+                )
+
+                for name in assigned_subtopics:
+                    subtopic_totals[name] = (
+                        subtopic_totals.get(name, 0.0)
+                        + float(points)
+                    )
+
+                    subtopic_counts[name] = (
+                        subtopic_counts.get(name, 0)
+                        + 1
+                    )
+
+    subtopic_scores = {
+        name: round(
+            subtopic_totals[name] / subtopic_counts[name] * 16,
+            1,
+        )
+        for name in subtopic_totals
+        if subtopic_counts[name]
+    }
 
     return {
         "assessment": assessment_out,
